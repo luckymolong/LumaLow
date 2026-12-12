@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">微光</string>
+    <string name="notification_channel">亮度保持服务</string>
+    <string name="notification_title">微光 · 亮度保持中</string>
+    <string name="restore">恢复默认</string>
+    <string name="stop">停止保持</string>
+    <string name="accessibility_label">微光亮度调节</string>
+    <string name="accessibility_description">用于操作系统显示设置中的亮度滑块。仅在用户主动调节或保持亮度时读取当前屏幕的无障碍节点，不保存屏幕内容。</string>
+</resources>
