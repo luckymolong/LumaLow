@@ -2,9 +2,10 @@ package com.lumalow.brightness
 
 import android.content.Context
 
-/** The three user-selectable control paths share the same target model. */
+/** All user-selectable control paths share the same target model. */
 enum class Backend(val label: String) {
     ROOT("Root"),
+    SHIZUKU("Shizuku"),
     ADB("无线调试 ADB"),
     ACCESSIBILITY("无障碍 / 系统亮度")
 }
@@ -40,6 +41,11 @@ object BrightnessEngine {
                 if (nodes.isEmpty()) EngineResult(false, message = listed.output.ifBlank { "没有背光节点。" })
                 else EngineResult(true, message = "Root 已就绪", value = nodes.size)
             }
+            Backend.SHIZUKU -> {
+                val status = ShizukuBacklight.status()
+                if (!status.ok) status
+                else ShizukuBacklight.listTargets()
+            }
             Backend.ADB -> {
                 val status = AdbBacklight.status()
                 if (!status.ok) status
@@ -55,6 +61,7 @@ object BrightnessEngine {
             Backend.ROOT -> RootBacklight.listTargets().map {
                 BrightnessTarget(backend, it.path, RootBacklight.displayName(it), it.max, it.current, it.path)
             }
+            Backend.SHIZUKU -> ShizukuBacklight.targets()
             Backend.ADB -> AdbBacklight.targets()
             Backend.ACCESSIBILITY -> AccessibilityBacklight.targets()
         }
@@ -65,6 +72,7 @@ object BrightnessEngine {
             val r = RootBacklight.read(target.id, target.max)
             EngineResult(r.isSuccess, r.output.toIntOrNull(), r.output)
         }
+        Backend.SHIZUKU -> ShizukuBacklight.read(target)
         Backend.ADB -> AdbBacklight.read(target)
         Backend.ACCESSIBILITY -> AccessibilityBacklight.read(context, target)
     }
@@ -76,6 +84,7 @@ object BrightnessEngine {
                 val r = RootBacklight.write(target.id, target.max, value)
                 EngineResult(r.isSuccess, r.output.toIntOrNull(), r.output)
             }
+            Backend.SHIZUKU -> ShizukuBacklight.write(target, value)
             Backend.ADB -> AdbBacklight.write(target, value)
             Backend.ACCESSIBILITY -> AccessibilityBacklight.write(context, target, value)
         }

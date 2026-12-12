@@ -24,12 +24,16 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import kotlinx.coroutines.runBlocking
+import rikka.shizuku.Shizuku
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 
 class MainActivity : android.app.Activity() {
+    private companion object {
+        const val SHIZUKU_REQUEST_CODE = 2001
+    }
     private lateinit var rootStatus: TextView
     private lateinit var rootDetail: TextView
     private lateinit var backendSpinner: Spinner
@@ -49,6 +53,9 @@ class MainActivity : android.app.Activity() {
     private lateinit var connectPortInput: EditText
     private lateinit var adbPairButton: Button
     private lateinit var adbConnectButton: Button
+    private lateinit var shizukuStatus: TextView
+    private lateinit var shizukuOpenButton: Button
+    private lateinit var shizukuAuthorizeButton: Button
     private lateinit var accessibilityStatus: TextView
     private lateinit var accessibilityEnableButton: Button
     private lateinit var settingsPermissionButton: Button
@@ -66,11 +73,25 @@ class MainActivity : android.app.Activity() {
     private var suppressBackend = false
     private var resumeCount = 0
 
-    private val modeNames = listOf("自动（推荐）", "Root", "无线调试 ADB", "无障碍 / 系统亮度")
+    private val modeNames = listOf("自动（推荐）", "Root", "Shizuku", "无线调试 ADB", "无障碍 / 系统亮度")
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode == SHIZUKU_REQUEST_CODE) {
+            if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                appendLog("Shizuku 授权成功。")
+                Toast.makeText(this, "Shizuku 授权成功", Toast.LENGTH_SHORT).show()
+            } else {
+                appendLog("Shizuku 授权被拒绝。")
+                Toast.makeText(this, "Shizuku 授权被拒绝", Toast.LENGTH_LONG).show()
+            }
+            updateShizukuStatus()
+            discover()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
         bindViews()
         configureInsets()
         bindActions()
@@ -88,6 +109,7 @@ class MainActivity : android.app.Activity() {
         resumeCount++
         if (resumeCount > 1) {
             updateAccessibilityStatus()
+            updateShizukuStatus()
             if (AccessibilityBacklight.enabled(this) && available[Backend.ACCESSIBILITY].isNullOrEmpty()) discover()
         }
     }
@@ -112,6 +134,9 @@ class MainActivity : android.app.Activity() {
         connectPortInput = findViewById(R.id.connect_port_input)
         adbPairButton = findViewById(R.id.adb_pair_button)
         adbConnectButton = findViewById(R.id.adb_connect_button)
+        shizukuStatus = findViewById(R.id.shizuku_status)
+        shizukuOpenButton = findViewById(R.id.shizuku_open_button)
+        shizukuAuthorizeButton = findViewById(R.id.shizuku_authorize_button)
         accessibilityStatus = findViewById(R.id.accessibility_status)
         accessibilityEnableButton = findViewById(R.id.accessibility_enable_button)
         settingsPermissionButton = findViewById(R.id.settings_permission_button)
@@ -167,6 +192,8 @@ class MainActivity : android.app.Activity() {
         }
         adbPairButton.setOnClickListener { pairAdb() }
         adbConnectButton.setOnClickListener { connectAdb() }
+        shizukuOpenButton.setOnClickListener { openShizuku() }
+        shizukuAuthorizeButton.setOnClickListener { authorizeShizuku() }
         accessibilityEnableButton.setOnClickListener {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
@@ -185,7 +212,7 @@ class MainActivity : android.app.Activity() {
     private fun setBusy(value: Boolean) {
         busy = value
         val ready = !value && selected != null
-        listOf(applyButton, restoreButton, refreshButton, adbPairButton, adbConnectButton).forEach {
+        listOf(applyButton, restoreButton, refreshButton, adbPairButton, adbConnectButton, shizukuOpenButton, shizukuAuthorizeButton).forEach {
             it.isEnabled = !value
         }
         backendSpinner.isEnabled = !value
@@ -203,8 +230,8 @@ class MainActivity : android.app.Activity() {
     private fun discover() {
         if (busy) return
         setBusy(true)
-        rootStatus.text = "正在检测三种控制方式…"
-        rootDetail.text = "Root 首次授权时请在管理器中允许。"
+        rootStatus.text = "正在检测四种控制方式…"
+        rootDetail.text = "Root 首次授权时请在管理器中允许；Shizuku 需先启动再授权。"
         executor.execute {
             Backend.entries.forEach { backend ->
                 val result = BrightnessEngine.targets(this, backend)
@@ -215,6 +242,10 @@ class MainActivity : android.app.Activity() {
             mainHandler.post {
                 adbStatus.text = details[Backend.ADB].orEmpty()
                 adbStatus.setTextColor(color(R.color.muted))
+                shizukuStatus.text = details[Backend.SHIZUKU].orEmpty()
+                shizukuStatus.setTextColor(
+                    if (available[Backend.SHIZUKU].isNullOrEmpty()) color(R.color.muted) else color(R.color.accent_dark)
+                )
                 updateAccessibilityStatus()
                 val position = prefs.getInt("backend_mode", 0)
                 suppressBackend = true
@@ -240,7 +271,7 @@ class MainActivity : android.app.Activity() {
             valueText.text = "—"
             rangeText.text = "当前方式不可用"
             rootStatus.text = if (manual == null) "没有可用的控制方式" else "${manual.label}不可用"
-            rootDetail.text = if (manual == null) "请配置下方 Root、ADB 或无障碍方式。"
+            rootDetail.text = if (manual == null) "请配置下方 Root、Shizuku、ADB 或无障碍方式。"
             else details[manual] ?: "请检查权限配置后重新检测。"
             setBusy(false)
             return
@@ -474,6 +505,33 @@ class MainActivity : android.app.Activity() {
         }
     }
 
+    private fun authorizeShizuku() {
+        try {
+            ShizukuBacklight.requestPermission(SHIZUKU_REQUEST_CODE)
+        } catch (e: Exception) {
+            appendLog("Shizuku 授权失败：${e.message}")
+            Toast.makeText(this, e.message ?: "Shizuku 授权失败", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openShizuku() {
+        val launch = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+        if (launch != null) {
+            runCatching { startActivity(launch) }
+                .onFailure { Toast.makeText(this, "无法打开 Shizuku", Toast.LENGTH_LONG).show() }
+        } else {
+            runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/zh-hans/download/")))
+            }.onFailure { Toast.makeText(this, "未安装 Shizuku，且无法打开下载页面", Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    private fun updateShizukuStatus() {
+        val status = ShizukuBacklight.status()
+        shizukuStatus.text = status.message
+        shizukuStatus.setTextColor(if (status.ok) color(R.color.accent_dark) else color(R.color.muted))
+    }
+
     private fun updateAccessibilityStatus() {
         val enabled = AccessibilityBacklight.enabled(this)
         val canWrite = AccessibilityBacklight.canWriteSettings(this)
@@ -503,6 +561,7 @@ class MainActivity : android.app.Activity() {
     }
 
     override fun onDestroy() {
+        Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
         executor.shutdownNow()
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()

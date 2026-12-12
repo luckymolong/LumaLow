@@ -6,5 +6,6 @@ class LumaLowApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         AdbBacklight.attach(this)
+        ShizukuBacklight.attach(this)
     }
 }

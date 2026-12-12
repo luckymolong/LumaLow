@@ -298,6 +298,60 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:text="Shizuku"
+                android:textColor="@color/ink"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/shizuku_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="尚未连接"
+                android:textColor="@color/muted"
+                android:textSize="13sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="安装并启动 Shizuku 后，返回微光授权。Shizuku 可通过无线调试或 Root 启动；能否写背光节点取决于它的运行身份和设备权限。"
+                android:textColor="@color/muted"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/shizuku_open_button"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/button_secondary"
+                android:text="打开 Shizuku"
+                android:textColor="@color/accent_dark"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/shizuku_authorize_button"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/button_secondary"
+                android:text="授权 Shizuku"
+                android:textColor="@color/accent_dark"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/card_background"
+            android:orientation="vertical"
+            android:padding="18dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:text="无障碍 / 系统亮度"
                 android:textColor="@color/ink"
                 android:textSize="16sp"
@@ -347,7 +401,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:lineSpacingExtra="3dp"
-            android:text="三种方式按“自动 → Root → ADB → 无障碍”降级。普通 ADB shell 经常无权写背光节点；无障碍也无法突破厂商的硬件最低亮度。"
+            android:text="四种方式按“自动 → Root → Shizuku → 无线调试 ADB → 无障碍”降级。普通 ADB/Shizuku shell 经常无权写背光节点；无障碍也无法突破厂商的硬件最低亮度。"
             android:textColor="@color/muted"
             android:textSize="12sp" />
 
