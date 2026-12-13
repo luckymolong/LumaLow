@@ -13,6 +13,8 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.View
 import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -41,6 +43,8 @@ class MainActivity : android.app.Activity() {
     private lateinit var valueText: TextView
     private lateinit var rangeText: TextView
     private lateinit var seek: SeekBar
+    private lateinit var numberInput: EditText
+    private lateinit var applyNumberButton: Button
     private lateinit var applyButton: Button
     private lateinit var restoreButton: Button
     private lateinit var refreshButton: Button
@@ -122,6 +126,8 @@ class MainActivity : android.app.Activity() {
         valueText = findViewById(R.id.value_text)
         rangeText = findViewById(R.id.range_text)
         seek = findViewById(R.id.brightness_seek)
+        numberInput = findViewById(R.id.brightness_number_input)
+        applyNumberButton = findViewById(R.id.apply_number_button)
         applyButton = findViewById(R.id.apply_button)
         restoreButton = findViewById(R.id.restore_button)
         refreshButton = findViewById(R.id.refresh_button)
@@ -160,6 +166,13 @@ class MainActivity : android.app.Activity() {
     private fun bindActions() {
         refreshButton.setOnClickListener { discover() }
         applyButton.setOnClickListener { confirmApply(seekValue()) }
+        applyNumberButton.setOnClickListener { applyNumberInput() }
+        numberInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                applyNumberInput()
+                true
+            } else false
+        }
         restoreButton.setOnClickListener { restoreBaseline() }
         backendSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
@@ -181,7 +194,10 @@ class MainActivity : android.app.Activity() {
                 pendingProgress = progress
                 updateValueLabel()
             }
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStartTrackingTouch(sb: SeekBar?) {
+                numberInput.clearFocus()
+                hideKeyboard(numberInput)
+            }
             override fun onStopTrackingTouch(sb: SeekBar?) {}
         })
         zeroSwitch.setOnCheckedChangeListener { _, _ -> selected?.let { configureForNode(it) } }
@@ -212,13 +228,15 @@ class MainActivity : android.app.Activity() {
     private fun setBusy(value: Boolean) {
         busy = value
         val ready = !value && selected != null
-        listOf(applyButton, restoreButton, refreshButton, adbPairButton, adbConnectButton, shizukuOpenButton, shizukuAuthorizeButton).forEach {
+        listOf(applyButton, applyNumberButton, restoreButton, refreshButton, adbPairButton, adbConnectButton, shizukuOpenButton, shizukuAuthorizeButton).forEach {
             it.isEnabled = !value
         }
         backendSpinner.isEnabled = !value
         nodeSpinner.isEnabled = ready
         seek.isEnabled = ready
+        numberInput.isEnabled = ready
         applyButton.isEnabled = ready
+        applyNumberButton.isEnabled = ready
         restoreButton.isEnabled = ready
         applyButton.alpha = if (ready) 1f else 0.55f
         restoreButton.alpha = if (ready) 1f else 0.55f
@@ -270,6 +288,9 @@ class MainActivity : android.app.Activity() {
             nodeSpinner.adapter = null
             valueText.text = "—"
             rangeText.text = "当前方式不可用"
+            numberInput.setText("")
+            numberInput.hint = "输入亮度值"
+            numberInput.error = null
             rootStatus.text = if (manual == null) "没有可用的控制方式" else "${manual.label}不可用"
             rootDetail.text = if (manual == null) "请配置下方 Root、Shizuku、ADB 或无障碍方式。"
             else details[manual] ?: "请检查权限配置后重新检测。"
@@ -322,6 +343,9 @@ class MainActivity : android.app.Activity() {
         seek.progress = pendingProgress
         rangeText.text = "可调范围：$min – ${target.max} · 恢复基准 ${baseline(target)}\n" +
             (target.path ?: "Settings.System.SCREEN_BRIGHTNESS")
+        numberInput.setText(actual.toString())
+        numberInput.hint = "$min – ${target.max}"
+        numberInput.error = null
         updateValueLabel()
         saveBaseline(target)
         executor.execute {
@@ -330,6 +354,9 @@ class MainActivity : android.app.Activity() {
                 if (selected?.id == target.id && current.ok && current.value != null && !busy) {
                     pendingProgress = (current.value - min).coerceIn(0, seek.max)
                     seek.progress = pendingProgress
+                    if (!numberInput.hasFocus()) {
+                        numberInput.setText(current.value.coerceIn(min, target.max).toString())
+                    }
                     updateValueLabel()
                 }
             }
@@ -343,6 +370,36 @@ class MainActivity : android.app.Activity() {
         val value = seekValue().coerceIn(0, target.max)
         valueText.text = if (target.max >= 100) "$value\n${value * 100 / target.max}%" else "$value / ${target.max}"
         valueText.textSize = if (target.max >= 100) 36f else 32f
+        if (!numberInput.hasFocus()) numberInput.setText(value.toString())
+    }
+
+    private fun applyNumberInput() {
+        val target = selected
+        if (target == null || busy) return
+        val value = numberInput.text.toString().trim().toIntOrNull()
+        val min = if (target.nativeScale && !zeroSwitch.isChecked) 1 else 0
+        if (value == null) {
+            numberInput.error = "请输入整数亮度值"
+            numberInput.requestFocus()
+            return
+        }
+        if (value !in min..target.max) {
+            numberInput.error = "请输入 $min 到 ${target.max} 之间的数值"
+            numberInput.requestFocus()
+            return
+        }
+        numberInput.error = null
+        numberInput.clearFocus()
+        hideKeyboard(numberInput)
+        pendingProgress = value - min
+        seek.progress = pendingProgress
+        updateValueLabel()
+        confirmApply(value)
+    }
+
+    private fun hideKeyboard(view: View) {
+        val imm = getSystemService(InputMethodManager::class.java)
+        imm.hideSoftInputFromWindow(view.windowToken, 0)
     }
 
     private fun confirmApply(value: Int) {
