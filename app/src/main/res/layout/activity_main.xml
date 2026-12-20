@@ -242,7 +242,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="先点“应用亮度”，之后每 2 秒校准一次，防止厂商服务把亮度改回去。可从通知栏恢复默认或停止。"
+                android:text="应用亮度后会自动监测 12 秒；若厂商服务把亮度改回，将自动开启保持并立即回写。前 10 秒每秒校准，之后每 2 秒校准。也可手动开启，或从通知栏恢复/停止。"
                 android:textColor="@color/muted"
                 android:textSize="13sp" />
 

@@ -51,29 +51,38 @@ class BrightnessHoldService : Service() {
     @Volatile private var running = false
     private var currentTarget: BrightnessTarget? = null
     private var target = -1
+    private var tickCount = 0
 
     private val tick = object : Runnable {
         override fun run() {
             if (!running) return
             executor.execute {
-                val selected = currentTarget
-                if (running && selected != null && state(this@BrightnessHoldService).getBoolean(KEY_HOLD, true)) {
-                    // Accessibility slider mode only corrects while the system display page is visible.
-                    if (selected.backend == Backend.ACCESSIBILITY &&
-                        !AccessibilityBacklight.canWriteSettings(this@BrightnessHoldService) &&
-                        AccessibilityBacklight.service?.findBrightnessSlider() == null
-                    ) {
-                        // Do not pull the user out of another app.
-                    } else {
-                        val current = BrightnessEngine.read(this@BrightnessHoldService, selected)
-                        val value = current.value
-                        if (current.ok && value != null && value != target) {
-                            BrightnessEngine.write(this@BrightnessHoldService, selected, target)
+                try {
+                    val selected = currentTarget
+                    if (running && selected != null && state(this@BrightnessHoldService).getBoolean(KEY_HOLD, true)) {
+                        // Accessibility slider mode only corrects while the system display page is visible.
+                        if (selected.backend == Backend.ACCESSIBILITY &&
+                            !AccessibilityBacklight.canWriteSettings(this@BrightnessHoldService) &&
+                            AccessibilityBacklight.service?.findBrightnessSlider() == null
+                        ) {
+                            // Do not pull the user out of another app.
+                        } else {
+                            val current = BrightnessEngine.read(this@BrightnessHoldService, selected)
+                            val value = current.value
+                            if (current.ok && value != null && value != target) {
+                                BrightnessEngine.write(this@BrightnessHoldService, selected, target)
+                            }
                         }
+                    }
+                } finally {
+                    tickCount++
+                    if (running) {
+                        // Correct aggressively while OEM services are most likely to overwrite the value,
+                        // then fall back to a quieter interval for long-term holding.
+                        handler.postDelayed(this, if (tickCount <= 10) 1_000L else 2_000L)
                     }
                 }
             }
-            handler.postDelayed(this, 2_000)
         }
     }
 
@@ -126,8 +135,9 @@ class BrightnessHoldService : Service() {
         }
         startChannel()
         running = true
+        tickCount = 0
         handler.removeCallbacks(tick)
-        handler.postDelayed(tick, 2_000)
+        handler.post(tick)
         updateNotification()
         return START_STICKY
     }

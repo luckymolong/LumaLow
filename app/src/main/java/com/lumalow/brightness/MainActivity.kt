@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.View
 import android.view.WindowInsets
@@ -75,6 +76,10 @@ class MainActivity : android.app.Activity() {
     private var busy = false
     private var pendingProgress = 0
     private var suppressBackend = false
+    private var suppressHoldSwitch = false
+    private var reboundGeneration = 0
+    private var lastAppliedTarget: BrightnessTarget? = null
+    private var lastAppliedValue: Int? = null
     private var resumeCount = 0
 
     private val modeNames = listOf("自动（推荐）", "Root", "Shizuku", "无线调试 ADB", "无障碍 / 系统亮度")
@@ -202,9 +207,19 @@ class MainActivity : android.app.Activity() {
         })
         zeroSwitch.setOnCheckedChangeListener { _, _ -> selected?.let { configureForNode(it) } }
         holdSwitch.setOnCheckedChangeListener { _, checked ->
-            if (checked && Build.VERSION.SDK_INT >= 33 &&
-                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+            if (suppressHoldSwitch) return@setOnCheckedChangeListener
+            if (checked) {
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+                val target = selected
+                val applied = lastAppliedTarget
+                if (target != null && applied != null && applied.backend == target.backend && applied.id == target.id) {
+                    lastAppliedValue?.let { startHold(target, it, baseline(target)) }
+                }
+            } else {
+                stopHold()
+            }
         }
         adbPairButton.setOnClickListener { pairAdb() }
         adbConnectButton.setOnClickListener { connectAdb() }
@@ -412,7 +427,7 @@ class MainActivity : android.app.Activity() {
         ) {
             "将打开系统“显示”设置并操作亮度滑块。此模式不能绕过厂商的最低亮度，退出该页面后无法保持。是否继续？"
         } else {
-            "亮度 $clamped / ${target.max} 可能让屏幕几乎看不清。\n\n建议先开启“保持亮度”，这样可从通知栏一键恢复。是否继续？"
+            "亮度 $clamped / ${target.max} 可能让屏幕几乎看不清。\n\n应用后会自动监测 12 秒；若系统将亮度改回，会立即开启保持。也可提前打开“保持亮度”。是否继续？"
         }
         if (clamped <= 1 || clamped.toLong() * 20 <= target.max.toLong() || target.backend == Backend.ACCESSIBILITY) {
             AlertDialog.Builder(this)
@@ -426,6 +441,7 @@ class MainActivity : android.app.Activity() {
 
     private fun applyBrightness(value: Int) {
         val target = selected ?: return
+        reboundGeneration++
         setBusy(true)
         appendLog("正在通过 ${target.backend.label} 写入 $value / ${target.max} …")
         executor.execute {
@@ -440,8 +456,14 @@ class MainActivity : android.app.Activity() {
                      else result.value == value)
                 if (verified) {
                     val base = baseline(target)
+                    lastAppliedTarget = target
+                    lastAppliedValue = value
                     appendLog("写入成功，读回 ${result.value} / ${target.max}（恢复基准 $base）。")
-                    if (holdSwitch.isChecked) startHold(target, value, base)
+                    if (holdSwitch.isChecked) {
+                        startHold(target, value, base)
+                    } else {
+                        monitorRebound(target, value)
+                    }
                 } else {
                     appendLog("写入未通过校验：${result.message}（读回 ${result.value}）。")
                     Toast.makeText(this, "写入失败，请查看下方诊断信息", Toast.LENGTH_LONG).show()
@@ -450,7 +472,52 @@ class MainActivity : android.app.Activity() {
         }
     }
 
+    private fun isAtTarget(target: BrightnessTarget, actual: Int, expected: Int): Boolean {
+        return if (target.backend == Backend.ACCESSIBILITY) {
+            kotlin.math.abs(actual - expected) <= 2
+        } else {
+            actual == expected
+        }
+    }
+
+    /** Watches the short window in which OEM display services commonly overwrite direct writes. */
+    private fun monitorRebound(target: BrightnessTarget, value: Int) {
+        if (target.backend == Backend.ACCESSIBILITY && !AccessibilityBacklight.canWriteSettings(this)) return
+        val generation = ++reboundGeneration
+        appendLog("已开启 12 秒防回弹监测；若系统改回亮度，将自动开启保持。")
+        executor.execute {
+            val deadline = SystemClock.elapsedRealtime() + 12_000L
+            while (generation == reboundGeneration && SystemClock.elapsedRealtime() < deadline) {
+                SystemClock.sleep(1_000L)
+                if (generation != reboundGeneration) return@execute
+                val current = BrightnessEngine.read(this, target)
+                val actual = current.value
+                if (current.ok && actual != null && !isAtTarget(target, actual, value)) {
+                    mainHandler.post {
+                        if (generation == reboundGeneration) {
+                            suppressHoldSwitch = true
+                            holdSwitch.isChecked = true
+                            suppressHoldSwitch = false
+                            startHold(target, value, baseline(target))
+                            appendLog("检测到系统将亮度改回 $actual，已自动开启保持服务并立即回写。")
+                            Toast.makeText(this, "检测到亮度回弹，已自动开启保持", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    return@execute
+                }
+            }
+            mainHandler.post {
+                if (generation == reboundGeneration) {
+                    appendLog("防回弹监测完成，亮度保持稳定。")
+                }
+            }
+        }
+    }
+
     private fun startHold(target: BrightnessTarget, value: Int, base: Int) {
+        reboundGeneration++
+        lastAppliedTarget = target
+        lastAppliedValue = value
         val intent = Intent(this, BrightnessHoldService::class.java)
             .setAction(BrightnessHoldService.ACTION_APPLY)
             .putExtra(BrightnessHoldService.KEY_BACKEND, target.backend.name)
@@ -463,6 +530,13 @@ class MainActivity : android.app.Activity() {
         startForegroundService(intent)
     }
 
+    private fun stopHold() {
+        reboundGeneration++
+        BrightnessHoldService.state(this).edit()
+            .putBoolean(BrightnessHoldService.KEY_HOLD, false).apply()
+        stopService(Intent(this, BrightnessHoldService::class.java))
+    }
+
     private fun restoreBaseline() {
         val target = selected ?: return
         val value = baseline(target)
@@ -472,11 +546,11 @@ class MainActivity : android.app.Activity() {
             .setMessage("将通过 ${target.backend.label} 恢复到 $value / ${target.max}，并停止亮度保持。")
             .setNegativeButton("取消", null)
             .setPositiveButton("恢复") { _, _ ->
+                stopHold()
+                lastAppliedTarget = null
+                lastAppliedValue = null
                 setBusy(true)
                 executor.execute {
-                    BrightnessHoldService.state(this).edit()
-                        .putBoolean(BrightnessHoldService.KEY_HOLD, false).apply()
-                    stopService(Intent(this, BrightnessHoldService::class.java))
                     if (target.backend == Backend.ACCESSIBILITY && !AccessibilityBacklight.canWriteSettings(this)) {
                         AccessibilityBacklight.prepareSlider(this)
                     }
