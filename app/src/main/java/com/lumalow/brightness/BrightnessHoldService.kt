@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
@@ -28,6 +30,8 @@ class BrightnessHoldService : Service() {
         const val KEY_TARGET = "target"
         const val KEY_BASELINE = "baseline"
         const val KEY_HOLD = "holding"
+        const val KEY_LOCK_REFRESH = "lock_refresh_rate"
+        const val KEY_REFRESH_LOCKED = "refresh_locked"
 
         fun state(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -49,9 +53,34 @@ class BrightnessHoldService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
     @Volatile private var running = false
+    @Volatile private var lockRefresh = true
+    @Volatile private var lockedRefreshBackend: Backend? = null
+    @Volatile private var lockedRefreshFps: Int? = null
     private var currentTarget: BrightnessTarget? = null
     private var target = -1
     private var tickCount = 0
+
+    private val screenOnReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_SCREEN_ON || !running) return
+            val selected = currentTarget ?: return
+            val desired = target
+            if (desired !in 0..selected.max) return
+            executor.execute {
+                if (!running) return@execute
+                if (lockRefresh && RefreshRateLock.supports(selected.backend)) {
+                    val locked = RefreshRateLock.lock(selected.backend)
+                    if (locked.ok) {
+                        lockedRefreshBackend = selected.backend
+                        lockedRefreshFps = locked.value
+                        state(this@BrightnessHoldService).edit().putBoolean(KEY_REFRESH_LOCKED, true).apply()
+                        handler.post { if (running) updateNotification() }
+                    }
+                }
+                BrightnessEngine.write(this@BrightnessHoldService, selected, desired)
+            }
+        }
+    }
 
     private val tick = object : Runnable {
         override fun run() {
@@ -91,6 +120,12 @@ class BrightnessHoldService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(screenOnReceiver, IntentFilter(Intent.ACTION_SCREEN_ON), Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(screenOnReceiver, IntentFilter(Intent.ACTION_SCREEN_ON))
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -108,6 +143,7 @@ class BrightnessHoldService : Service() {
                 stop()
                 return START_NOT_STICKY
             }
+            lockRefresh = intent.getBooleanExtra(KEY_LOCK_REFRESH, prefs.getBoolean(KEY_LOCK_REFRESH, true))
             currentTarget = BrightnessTarget(
                 backend, id, intent.getStringExtra(KEY_LABEL).orEmpty(), max,
                 intent.getIntExtra(KEY_CURRENT, 0), id.takeIf { backend != Backend.ACCESSIBILITY },
@@ -123,10 +159,12 @@ class BrightnessHoldService : Service() {
                 .putInt(KEY_TARGET, value)
                 .putInt(KEY_BASELINE, intent.getIntExtra(KEY_BASELINE, -1))
                 .putBoolean(KEY_HOLD, true)
+                .putBoolean(KEY_LOCK_REFRESH, lockRefresh)
                 .apply()
         } else {
             currentTarget = targetFromState(this)
             target = prefs.getInt(KEY_TARGET, -1)
+            lockRefresh = prefs.getBoolean(KEY_LOCK_REFRESH, true)
         }
         val selected = currentTarget
         if (selected == null || target !in 0..selected.max) {
@@ -136,10 +174,50 @@ class BrightnessHoldService : Service() {
         startChannel()
         running = true
         tickCount = 0
+        syncRefreshRateLock(selected)
         handler.removeCallbacks(tick)
         handler.post(tick)
         updateNotification()
         return START_STICKY
+    }
+
+    private fun syncRefreshRateLock(selected: BrightnessTarget) {
+        executor.execute {
+            if (!running) return@execute
+            if (lockRefresh && RefreshRateLock.supports(selected.backend)) {
+                val locked = RefreshRateLock.lock(selected.backend)
+                if (locked.ok) {
+                    lockedRefreshBackend = selected.backend
+                    lockedRefreshFps = locked.value
+                    state(this).edit().putBoolean(KEY_REFRESH_LOCKED, true).apply()
+                    handler.post { if (running) updateNotification() }
+                }
+            } else {
+                val prev = lockedRefreshBackend ?: selected.backend.takeIf {
+                    state(this).getBoolean(KEY_REFRESH_LOCKED, false)
+                }
+                lockedRefreshBackend = null
+                lockedRefreshFps = null
+                state(this).edit().putBoolean(KEY_REFRESH_LOCKED, false).apply()
+                if (prev != null && RefreshRateLock.supports(prev)) {
+                    RefreshRateLock.unlock(prev)
+                }
+                handler.post { if (running) updateNotification() }
+            }
+        }
+    }
+
+    private fun releaseRefreshLockAsync() {
+        val prefs = state(this)
+        val backend = lockedRefreshBackend ?: currentTarget?.backend?.takeIf {
+            prefs.getBoolean(KEY_REFRESH_LOCKED, false)
+        }
+        lockedRefreshBackend = null
+        lockedRefreshFps = null
+        prefs.edit().putBoolean(KEY_REFRESH_LOCKED, false).apply()
+        if (backend != null && RefreshRateLock.supports(backend)) {
+            Thread { runCatching { RefreshRateLock.unlock(backend) } }.start()
+        }
     }
 
     private fun startChannel() {
@@ -182,10 +260,11 @@ class BrightnessHoldService : Service() {
         }
         val mode = if (selected?.backend == Backend.ACCESSIBILITY &&
             !AccessibilityBacklight.canWriteSettings(this)) " · 仅显示设置页" else ""
+        val fpsSuffix = lockedRefreshFps?.let { " · 锁 ${it}Hz" }.orEmpty()
         return builder
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("微光 · ${selected?.backend?.label ?: "亮度"}保持中")
-            .setContentText("目标 $target / ${selected?.max ?: 0}$mode")
+            .setContentText("目标 $target / ${selected?.max ?: 0}$fpsSuffix$mode")
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -203,6 +282,7 @@ class BrightnessHoldService : Service() {
         running = false
         handler.removeCallbacks(tick)
         state(this).edit().putBoolean(KEY_HOLD, false).apply()
+        releaseRefreshLockAsync()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -210,6 +290,8 @@ class BrightnessHoldService : Service() {
     override fun onDestroy() {
         running = false
         handler.removeCallbacks(tick)
+        runCatching { unregisterReceiver(screenOnReceiver) }
+        releaseRefreshLockAsync()
         executor.shutdownNow()
         super.onDestroy()
     }

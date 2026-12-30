@@ -247,6 +247,24 @@
                 android:textSize="13sp" />
 
             <Switch
+                android:id="@+id/lock_refresh_switch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:minHeight="32dp"
+                android:text="防低亮切刷回弹（锁高刷）"
+                android:textColor="@color/ink"
+                android:textSize="15sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="部分高刷 OLED 屏在极低亮度下静置约 2 秒降频（如 120Hz→60Hz）会导致画面变亮。开启后，在保持低亮度期间锁定最高刷新率，停止保持或恢复默认时自动解锁。"
+                android:textColor="@color/muted"
+                android:textSize="12sp" />
+
+            <Switch
                 android:id="@+id/zero_switch"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

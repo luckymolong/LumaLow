@@ -50,6 +50,7 @@ class MainActivity : android.app.Activity() {
     private lateinit var restoreButton: Button
     private lateinit var refreshButton: Button
     private lateinit var holdSwitch: Switch
+    private lateinit var lockRefreshSwitch: Switch
     private lateinit var zeroSwitch: Switch
     private lateinit var logText: TextView
     private lateinit var adbStatus: TextView
@@ -106,8 +107,10 @@ class MainActivity : android.app.Activity() {
         bindActions()
         val holdRunning = getSystemService(ActivityManager::class.java)
             .getRunningServices(100).any { it.service.className == BrightnessHoldService::class.java.name }
-        BrightnessHoldService.state(this).edit().putBoolean(BrightnessHoldService.KEY_HOLD, holdRunning).apply()
+        val holdPrefs = BrightnessHoldService.state(this)
+        holdPrefs.edit().putBoolean(BrightnessHoldService.KEY_HOLD, holdRunning).apply()
         holdSwitch.isChecked = holdRunning
+        lockRefreshSwitch.isChecked = holdPrefs.getBoolean(BrightnessHoldService.KEY_LOCK_REFRESH, true)
         backendSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, modeNames)
         AdbBacklight.endpoint()?.let { connectPortInput.setText(it.second.toString()) }
         discover()
@@ -137,6 +140,7 @@ class MainActivity : android.app.Activity() {
         restoreButton = findViewById(R.id.restore_button)
         refreshButton = findViewById(R.id.refresh_button)
         holdSwitch = findViewById(R.id.hold_switch)
+        lockRefreshSwitch = findViewById(R.id.lock_refresh_switch)
         zeroSwitch = findViewById(R.id.zero_switch)
         logText = findViewById(R.id.log_text)
         adbStatus = findViewById(R.id.adb_status)
@@ -206,6 +210,23 @@ class MainActivity : android.app.Activity() {
             override fun onStopTrackingTouch(sb: SeekBar?) {}
         })
         zeroSwitch.setOnCheckedChangeListener { _, _ -> selected?.let { configureForNode(it) } }
+        lockRefreshSwitch.setOnCheckedChangeListener { _, checked ->
+            BrightnessHoldService.state(this).edit()
+                .putBoolean(BrightnessHoldService.KEY_LOCK_REFRESH, checked).apply()
+            val target = selected
+            val applied = lastAppliedTarget
+            if (holdSwitch.isChecked && target != null && applied != null &&
+                applied.backend == target.backend && applied.id == target.id
+            ) {
+                lastAppliedValue?.let { startHold(target, it, baseline(target)) }
+            } else if (!checked && target != null && RefreshRateLock.supports(target.backend) &&
+                BrightnessHoldService.state(this).getBoolean(BrightnessHoldService.KEY_REFRESH_LOCKED, false)
+            ) {
+                BrightnessHoldService.state(this).edit()
+                    .putBoolean(BrightnessHoldService.KEY_REFRESH_LOCKED, false).apply()
+                executor.execute { RefreshRateLock.unlock(target.backend) }
+            }
+        }
         holdSwitch.setOnCheckedChangeListener { _, checked ->
             if (suppressHoldSwitch) return@setOnCheckedChangeListener
             if (checked) {
@@ -429,7 +450,7 @@ class MainActivity : android.app.Activity() {
         } else {
             "亮度 $clamped / ${target.max} 可能让屏幕几乎看不清。\n\n应用后会自动监测 12 秒；若系统将亮度改回，会立即开启保持。也可提前打开“保持亮度”。是否继续？"
         }
-        if (clamped <= 1 || clamped.toLong() * 20 <= target.max.toLong() || target.backend == Backend.ACCESSIBILITY) {
+        if (isLowBrightness(target, clamped) || target.backend == Backend.ACCESSIBILITY) {
             AlertDialog.Builder(this)
                 .setTitle(if (target.backend == Backend.ACCESSIBILITY) "确认无障碍调节" else "确认极低亮度")
                 .setMessage(message)
@@ -459,7 +480,16 @@ class MainActivity : android.app.Activity() {
                     lastAppliedTarget = target
                     lastAppliedValue = value
                     appendLog("写入成功，读回 ${result.value} / ${target.max}（恢复基准 $base）。")
-                    if (holdSwitch.isChecked) {
+                    val autoLockLow = lockRefreshSwitch.isChecked &&
+                        RefreshRateLock.supports(target.backend) &&
+                        isLowBrightness(target, value)
+                    if (holdSwitch.isChecked || autoLockLow) {
+                        if (!holdSwitch.isChecked) {
+                            suppressHoldSwitch = true
+                            holdSwitch.isChecked = true
+                            suppressHoldSwitch = false
+                            appendLog("极低亮度已自动开启保持并锁定最高刷新率，防止静置降频回弹。")
+                        }
                         startHold(target, value, base)
                     } else {
                         monitorRebound(target, value)
@@ -471,6 +501,9 @@ class MainActivity : android.app.Activity() {
             }
         }
     }
+
+    private fun isLowBrightness(target: BrightnessTarget, value: Int): Boolean =
+        value <= 1 || value.toLong() * 20 <= target.max.toLong()
 
     private fun isAtTarget(target: BrightnessTarget, actual: Int, expected: Int): Boolean {
         return if (target.backend == Backend.ACCESSIBILITY) {
@@ -527,14 +560,23 @@ class MainActivity : android.app.Activity() {
             .putExtra(BrightnessHoldService.KEY_CURRENT, target.current)
             .putExtra(BrightnessHoldService.KEY_TARGET, value)
             .putExtra(BrightnessHoldService.KEY_BASELINE, base)
+            .putExtra(BrightnessHoldService.KEY_LOCK_REFRESH, lockRefreshSwitch.isChecked)
         startForegroundService(intent)
     }
 
     private fun stopHold() {
         reboundGeneration++
-        BrightnessHoldService.state(this).edit()
-            .putBoolean(BrightnessHoldService.KEY_HOLD, false).apply()
+        val holdPrefs = BrightnessHoldService.state(this)
+        val wasLocked = holdPrefs.getBoolean(BrightnessHoldService.KEY_REFRESH_LOCKED, false)
+        val lockedTarget = BrightnessHoldService.targetFromState(this) ?: selected
+        holdPrefs.edit()
+            .putBoolean(BrightnessHoldService.KEY_HOLD, false)
+            .putBoolean(BrightnessHoldService.KEY_REFRESH_LOCKED, false)
+            .apply()
         stopService(Intent(this, BrightnessHoldService::class.java))
+        if (wasLocked && lockedTarget != null && RefreshRateLock.supports(lockedTarget.backend)) {
+            executor.execute { RefreshRateLock.unlock(lockedTarget.backend) }
+        }
     }
 
     private fun restoreBaseline() {
@@ -554,6 +596,7 @@ class MainActivity : android.app.Activity() {
                     if (target.backend == Backend.ACCESSIBILITY && !AccessibilityBacklight.canWriteSettings(this)) {
                         AccessibilityBacklight.prepareSlider(this)
                     }
+                    if (RefreshRateLock.supports(target.backend)) RefreshRateLock.unlock(target.backend)
                     val result = BrightnessEngine.write(this, target, value)
                     mainHandler.post {
                         setBusy(false)

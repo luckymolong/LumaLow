@@ -18,9 +18,16 @@ class BrightnessActionReceiver : BroadcastReceiver() {
         Executors.newSingleThreadExecutor().execute {
             try {
                 val prefs = BrightnessHoldService.state(appContext)
-                prefs.edit().putBoolean(BrightnessHoldService.KEY_HOLD, false).apply()
+                val target = BrightnessHoldService.targetFromState(appContext)
+                val wasLocked = prefs.getBoolean(BrightnessHoldService.KEY_REFRESH_LOCKED, false)
+                prefs.edit()
+                    .putBoolean(BrightnessHoldService.KEY_HOLD, false)
+                    .putBoolean(BrightnessHoldService.KEY_REFRESH_LOCKED, false)
+                    .apply()
+                if (wasLocked && target != null && RefreshRateLock.supports(target.backend)) {
+                    RefreshRateLock.unlock(target.backend)
+                }
                 if (action == ACTION_RESTORE) {
-                    val target = BrightnessHoldService.targetFromState(appContext)
                     val baseline = prefs.getInt(BrightnessHoldService.KEY_BASELINE, -1)
                     if (target != null && baseline in 0..target.max) {
                         BrightnessEngine.write(appContext, target, baseline)
